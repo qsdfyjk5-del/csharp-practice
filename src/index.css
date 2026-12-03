@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-bg-base: #0d1016;
+  --color-bg-panel: #131720;
+  --color-bg-elevated: #191f2b;
+  --color-bg-hover: #212838;
+  --color-border-subtle: #232b3a;
+  --color-border-strong: #313c50;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #0d1016;
+  color: #e6edf3;
+  font-family: var(--font-sans);
+}
+
+/* Тонкие скроллбары в стиле VS Code */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2b3446 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: #2b3446;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #3d4a63;
+}
+
+/* Сплиттеры панелей */
+.pane-splitter-v {
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 150ms ease;
+}
+
+.pane-splitter-v::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background-color: #232b3a;
+  transition: background-color 150ms ease, width 150ms ease, left 150ms ease;
+}
+
+.pane-splitter-v:hover::after,
+.pane-splitter-v.is-dragging::after {
+  left: 1px;
+  width: 3px;
+  background-color: #0ea5e9;
+}
+
+.pane-splitter-h {
+  height: 5px;
+  cursor: row-resize;
+  background: transparent;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.pane-splitter-h::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 1px;
+  background-color: #232b3a;
+  transition: background-color 150ms ease, height 150ms ease, top 150ms ease;
+}
+
+.pane-splitter-h:hover::after,
+.pane-splitter-h.is-dragging::after {
+  top: 1px;
+  height: 3px;
+  background-color: #0ea5e9;
+}
