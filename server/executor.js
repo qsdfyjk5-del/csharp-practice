@@ -97,10 +97,103 @@ function spawnWithLimits(command, args, { cwd, env, timeoutMs }) {
   });
 }
 
+async function discoverDirectRoslyn() {
+  const { stdout } = await execFileAsync('dotnet', ['--list-sdks'], {
+    env: DOTNET_ENV,
+    timeout: 5000,
+  });
+
+  const sdks = stdout
+    .split('\n')
+    .map((line) => line.trim().match(/^(\d+)\.(\d+)\.(\d+[^\s]*)\s+\[(.+)\]$/))
+    .filter(Boolean)
+    .map((m) => ({
+      major: Number.parseInt(m[1], 10),
+      version: `${m[1]}.${m[2]}.${m[3]}`,
+      sdkBase: m[4],
+    }))
+    .filter((s) => Number.isFinite(s.major) && s.major >= 6)
+    .sort((a, b) => b.major - a.major);
+
+  for (const sdk of sdks) {
+    const cscDll = path.join(sdk.sdkBase, sdk.version, 'Roslyn', 'bincore', 'csc.dll');
+    if (!fs.existsSync(cscDll)) continue;
+
+    const dotnetRoot = path.dirname(sdk.sdkBase);
+    const refPackBase = path.join(dotnetRoot, 'packs', 'Microsoft.NETCore.App.Ref');
+    if (!fs.existsSync(refPackBase)) continue;
+
+    const refVersions = fs
+      .readdirSync(refPackBase)
+      .filter((v) => v.startsWith(`${sdk.major}.`))
+      .sort()
+      .reverse();
+
+    for (const rv of refVersions) {
+      const refDir = path.join(refPackBase, rv, 'ref', `net${sdk.major}.0`);
+      if (!fs.existsSync(refDir)) continue;
+      const dlls = fs
+        .readdirSync(refDir)
+        .filter((f) => f.endsWith('.dll'))
+        .map((f) => path.join(refDir, f));
+      if (dlls.length > 0) {
+        return {
+          major: sdk.major,
+          tfm: `net${sdk.major}.0`,
+          cscDll,
+          refDlls: dlls,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 async function ensureDotnetRunnerReady() {
   if (dotnetReadyPromise) return dotnetReadyPromise;
 
   dotnetReadyPromise = (async () => {
+    fs.mkdirSync(DOTNET_RUNNER_DIR, { recursive: true });
+
+    // Быстрый путь: прямой вызов Roslyn csc.dll без тяжёлого MSBuild
+    const roslyn = await discoverDirectRoslyn().catch(() => null);
+    if (roslyn) {
+      detectedTfm = roslyn.tfm;
+      const refsRsp = path.join(DOTNET_RUNNER_DIR, 'refs.rsp');
+      const outDll = path.join(DOTNET_RUNNER_DIR, 'Runner.dll');
+      const runtimeConfigPath = path.join(
+        DOTNET_RUNNER_DIR,
+        'Runner.runtimeconfig.json'
+      );
+
+      const rspContent = roslyn.refDlls.map((d) => `-r:"${d}"`).join('\n') + '\n';
+      fs.writeFileSync(refsRsp, rspContent, 'utf8');
+
+      const runtimeConfig = JSON.stringify(
+        {
+          runtimeOptions: {
+            tfm: roslyn.tfm,
+            framework: {
+              name: 'Microsoft.NETCore.App',
+              version: `${roslyn.major}.0.0`,
+            },
+          },
+        },
+        null,
+        2
+      );
+      fs.writeFileSync(runtimeConfigPath, runtimeConfig, 'utf8');
+
+      return {
+        mode: 'csc',
+        tfm: roslyn.tfm,
+        cscDll: roslyn.cscDll,
+        refsRsp,
+        outDll,
+      };
+    }
+
+    // Резервный путь через dotnet build + Runner.csproj
     const { stdout } = await execFileAsync('dotnet', ['--version'], {
       env: DOTNET_ENV,
       timeout: 5000,
@@ -111,7 +204,6 @@ async function ensureDotnetRunnerReady() {
     }
 
     detectedTfm = `net${major}.0`;
-    fs.mkdirSync(DOTNET_RUNNER_DIR, { recursive: true });
 
     const csprojPath = path.join(DOTNET_RUNNER_DIR, 'Runner.csproj');
     const csprojContent = `<Project Sdk="Microsoft.NET.Sdk">
@@ -160,7 +252,12 @@ async function ensureDotnetRunnerReady() {
       }
     }
 
-    return detectedTfm;
+    return {
+      mode: 'msbuild',
+      tfm: detectedTfm,
+      csprojPath,
+      outDll: path.join(DOTNET_RUNNER_DIR, 'bin', 'Debug', detectedTfm, 'Runner.dll'),
+    };
   })().catch((err) => {
     dotnetReadyPromise = null;
     throw err;
@@ -282,38 +379,58 @@ async function executeViaPiston(code) {
 async function executeViaLocalDotnet(code) {
   const runTask = async () => {
     const startedAt = Date.now();
-    const tfm = await ensureDotnetRunnerReady();
+    const runner = await ensureDotnetRunnerReady();
 
     const programPath = path.join(DOTNET_RUNNER_DIR, 'Program.cs');
-    const csprojPath = path.join(DOTNET_RUNNER_DIR, 'Runner.csproj');
-    const dllPath = path.join(DOTNET_RUNNER_DIR, 'bin', 'Debug', tfm, 'Runner.dll');
-
     fs.writeFileSync(programPath, code, 'utf8');
 
-    const buildRes = await spawnWithLimits(
-      'dotnet',
-      [
-        'build',
-        csprojPath,
-        '--no-restore',
-        '--nologo',
-        '--disable-build-servers',
-        '-m:1',
-        '/nr:false',
-        '-v',
-        'quiet',
-        '-clp:NoSummary;ErrorsOnly',
-      ],
-      {
-        cwd: DOTNET_RUNNER_DIR,
-        env: {
-          ...DOTNET_ENV,
-          DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER: '1',
-          UseSharedCompilation: 'false',
-        },
-        timeoutMs: LOCAL_COMPILE_TIMEOUT_MS,
-      }
-    );
+    let buildRes;
+    if (runner.mode === 'csc') {
+      buildRes = await spawnWithLimits(
+        'dotnet',
+        [
+          runner.cscDll,
+          '-nologo',
+          '-utf8output',
+          '-langversion:latest',
+          '-target:exe',
+          '-nowarn:CS1701,CS1702',
+          `-out:${runner.outDll}`,
+          `@${runner.refsRsp}`,
+          programPath,
+        ],
+        {
+          cwd: DOTNET_RUNNER_DIR,
+          env: DOTNET_ENV,
+          timeoutMs: LOCAL_COMPILE_TIMEOUT_MS,
+        }
+      );
+    } else {
+      buildRes = await spawnWithLimits(
+        'dotnet',
+        [
+          'build',
+          runner.csprojPath,
+          '--no-restore',
+          '--nologo',
+          '--disable-build-servers',
+          '-m:1',
+          '/nr:false',
+          '-v',
+          'quiet',
+          '-clp:NoSummary;ErrorsOnly',
+        ],
+        {
+          cwd: DOTNET_RUNNER_DIR,
+          env: {
+            ...DOTNET_ENV,
+            DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER: '1',
+            UseSharedCompilation: 'false',
+          },
+          timeoutMs: LOCAL_COMPILE_TIMEOUT_MS,
+        }
+      );
+    }
 
     if (buildRes.timedOut) {
       return {
@@ -340,7 +457,7 @@ async function executeViaLocalDotnet(code) {
       };
     }
 
-    const execRes = await spawnWithLimits('dotnet', [dllPath], {
+    const execRes = await spawnWithLimits('dotnet', [runner.outDll], {
       cwd: DOTNET_RUNNER_DIR,
       env: DOTNET_ENV,
       timeoutMs: LOCAL_RUN_TIMEOUT_MS,
