@@ -297,13 +297,20 @@ async function executeViaLocalDotnet(code) {
         csprojPath,
         '--no-restore',
         '--nologo',
+        '--disable-build-servers',
+        '-m:1',
+        '/nr:false',
         '-v',
         'quiet',
         '-clp:NoSummary;ErrorsOnly',
       ],
       {
         cwd: DOTNET_RUNNER_DIR,
-        env: DOTNET_ENV,
+        env: {
+          ...DOTNET_ENV,
+          DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER: '1',
+          UseSharedCompilation: 'false',
+        },
         timeoutMs: LOCAL_COMPILE_TIMEOUT_MS,
       }
     );

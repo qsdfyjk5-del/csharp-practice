@@ -33,7 +33,7 @@ export const EXECUTION_MODE = process.env.EXECUTION_MODE || 'auto';
 // Таймауты выполнения кода
 export const PISTON_TIMEOUT_MS = Number(process.env.PISTON_TIMEOUT_MS || 12000);
 export const LOCAL_COMPILE_TIMEOUT_MS = Number(
-  process.env.LOCAL_COMPILE_TIMEOUT_MS || 15000
+  process.env.LOCAL_COMPILE_TIMEOUT_MS || 25000
 );
 export const LOCAL_RUN_TIMEOUT_MS = Number(
   process.env.LOCAL_RUN_TIMEOUT_MS || 5000
